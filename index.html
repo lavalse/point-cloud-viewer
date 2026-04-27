@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
   <title>Point Cloud Viewer (Potree)</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="assets/favicon-16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
+  <link rel="shortcut icon" href="assets/favicon.ico">
   <link rel="stylesheet" type="text/css" href="build/potree/potree.css">
   <link rel="stylesheet" type="text/css" href="libs/jquery-ui/jquery-ui.min.css">
   <link rel="stylesheet" type="text/css" href="libs/openlayers3/ol.css">
@@ -39,6 +43,16 @@
       color: #4527a0; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, sans-serif;
     }
     .drop-overlay.active { display: flex; }
+    .panel-toggle {
+      position: absolute; top: 12px; right: 12px; z-index: 10000;
+      width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(255,255,255,0.95); border: none; cursor: pointer;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.2); padding: 0;
+      display: none; align-items: center; justify-content: center;
+    }
+    .panel-toggle.visible { display: flex; }
+    .panel-toggle:hover { background: #fff; transform: scale(1.05); }
+    .panel-toggle img { width: 28px; height: 28px; display: block; }
   </style>
 </head>
 <body>
@@ -79,8 +93,15 @@
 
   <div class="drop-overlay" id="dropOverlay">Drop a .copc.laz file to load</div>
 
+  <button class="panel-toggle" id="panelToggle" title="Open load panel" onclick="togglePanel(true)">
+    <img src="assets/logo-256.png" alt="Open">
+  </button>
+
   <div class="load-panel" id="loadPanel">
-    <h3>Point Cloud Viewer (Potree)</h3>
+    <h3 style="display:flex;align-items:center;gap:8px;">
+      <img src="assets/logo-256.png" width="28" height="28" alt="" style="display:block;">
+      Point Cloud Viewer (Potree)
+    </h3>
     <div class="hint">
       Supports four formats:<br>
       &nbsp;&nbsp;• <b>COPC</b> — single <code>.copc.laz</code> file<br>
@@ -88,13 +109,14 @@
       &nbsp;&nbsp;• <b>Potree 1.x</b> — URL ending in <code>cloud.js</code><br>
       &nbsp;&nbsp;• <b>EPT</b> — URL ending in <code>ept.json</code><br>
       Drag a <code>.copc.laz</code> file onto the page to load it locally. Potree streams points on-demand.<br>
+      If your URL needs a token, paste it as <code>?token=...</code> — it will be auto-applied to all child requests.<br>
       <span style="color:#666">Navigation: scroll zooms toward cursor · double-click to focus · WASD + Shift to fly fast</span>
     </div>
     <div class="preset-row" id="presetRow"></div>
     <input type="text" id="copcUrl" placeholder="...data.copc.laz  |  .../metadata.json  |  .../ept.json">
     <div style="display:flex;gap:6px">
       <button id="loadBtn" onclick="loadCopc()">Load Point Cloud</button>
-      <button onclick="document.getElementById('loadPanel').style.display='none'" style="background:#eee;color:#555">Hide Panel</button>
+      <button onclick="togglePanel(false)" style="background:#eee;color:#555">Hide Panel</button>
     </div>
     <div class="status" id="loadStatus"></div>
   </div>
@@ -116,7 +138,7 @@
 
     // Sample preset chips. Only verified-200 URLs ship as buttons.
     const PRESETS = [
-      { label: 'COPC · Autzen',   url: 'https://s3.amazonaws.com/data.entwine.io/autzen-classified.copc.laz' },
+      { label: 'COPC · Autzen',   url: 'https://s3.amazonaws.com/hobu-lidar/autzen-classified.copc.laz' },
       { label: 'EPT · Red Rocks', url: 'https://na-c.entwine.io/red-rocks/ept.json' },
     ];
     const presetRow = document.getElementById('presetRow');
@@ -155,6 +177,55 @@
 
     const FORMAT_LABEL = { copc: 'COPC', potree2: 'Potree 2.0', potree1: 'Potree 1.x', ept: 'EPT' };
 
+    window.togglePanel = function(show) {
+      const panel = document.getElementById('loadPanel');
+      const toggle = document.getElementById('panelToggle');
+      const next = show !== undefined ? show : panel.style.display === 'none';
+      panel.style.display = next ? '' : 'none';
+      toggle.classList.toggle('visible', !next);
+    };
+
+    // Token propagation. EPT/Potree2 loaders build child URLs from the base path
+    // and drop the query string, so a `?token=` on the parent never reaches
+    // ept-hierarchy/*.json or ept-data/*.laz. We intercept fetch + XHR and
+    // re-attach the token for any request targeting the same host as the parent.
+    let authHost = null;
+    let authToken = null;
+    function rememberAuth(parentUrl) {
+      authHost = null; authToken = null;
+      try {
+        const u = new URL(parentUrl, location.href);
+        const tok = u.searchParams.get('token');
+        if (tok) { authHost = u.host; authToken = tok; }
+      } catch (e) { /* ignore */ }
+    }
+    function injectToken(url) {
+      if (!authToken || !authHost || !url) return url;
+      try {
+        const u = new URL(url, location.href);
+        if (u.host !== authHost) return url;
+        if (u.searchParams.has('token')) return url;
+        u.searchParams.set('token', authToken);
+        return u.toString();
+      } catch (e) { return url; }
+    }
+    (function patchTransport(){
+      const origFetch = window.fetch;
+      window.fetch = function(input, init) {
+        if (typeof input === 'string') return origFetch.call(this, injectToken(input), init);
+        if (input && input.url) {
+          const newUrl = injectToken(input.url);
+          if (newUrl !== input.url) return origFetch.call(this, new Request(newUrl, input), init);
+        }
+        return origFetch.call(this, input, init);
+      };
+      const origOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url, async, user, password) {
+        return origOpen.call(this, method, injectToken(url),
+          async === undefined ? true : async, user, password);
+      };
+    })();
+
     function setStatus(text, isError) {
       const el = document.getElementById('loadStatus');
       el.textContent = text;
@@ -182,6 +253,8 @@
 
       const btn = document.getElementById('loadBtn');
       btn.disabled = true;
+
+      rememberAuth(url);
 
       let potreeUrl = url;
       let format = detectFormat(url);

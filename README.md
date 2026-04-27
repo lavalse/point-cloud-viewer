@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo-256.png" width="160" alt="Point Cloud Viewer logo">
+</p>
+
 # Point Cloud Viewer (Potree)
 
 Standalone point cloud viewer for COPC, Potree, and EPT data. Renders via [Potree](https://github.com/potree/potree), which streams points on-demand based on the camera view. Designed to be served as static files — works locally or on Cloudflare Pages.
