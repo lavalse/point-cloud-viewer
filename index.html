@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Point Cloud Viewer (Potree)</title>
+  <link rel="stylesheet" type="text/css" href="build/potree/potree.css">
+  <link rel="stylesheet" type="text/css" href="libs/jquery-ui/jquery-ui.min.css">
+  <link rel="stylesheet" type="text/css" href="libs/openlayers3/ol.css">
+  <link rel="stylesheet" type="text/css" href="libs/spectrum/spectrum.css">
+  <link rel="stylesheet" type="text/css" href="libs/jstree/themes/mixed/style.css">
+  <style>
+    .load-panel {
+      position: absolute; top: 12px; left: 320px; z-index: 10000;
+      background: rgba(255,255,255,0.95); border-radius: 8px; padding: 14px 18px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.2); font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 13px; max-width: 520px;
+    }
+    .load-panel h3 { font-size: 14px; margin-bottom: 8px; }
+    .load-panel input { width: 100%; padding: 6px 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; margin-bottom: 8px; box-sizing: border-box; }
+    .load-panel input:focus { outline: none; border-color: #7c4dff; }
+    .load-panel button { padding: 7px 16px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 500; background: #7c4dff; color: #fff; }
+    .load-panel button:hover { opacity: 0.9; }
+    .load-panel button:disabled { opacity: 0.4; cursor: default; }
+    .load-panel .hint { font-size: 11px; color: #888; line-height: 1.5; margin-bottom: 8px; }
+    .load-panel .status { font-size: 12px; margin-top: 6px; color: #555; word-break: break-word; }
+    .load-panel .status.error { color: #c0392b; }
+    .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+    .preset-row .chip {
+      padding: 4px 10px; border: 1px solid #d8d4ee; border-radius: 999px;
+      background: #f6f3ff; color: #4527a0; font-size: 11px; cursor: pointer;
+    }
+    .preset-row .chip:hover { background: #ede7f6; }
+    .preset-row .chip:disabled { opacity: 0.4; cursor: default; }
+    .drop-overlay {
+      position: fixed; inset: 0; z-index: 20000; display: none;
+      background: rgba(124,77,255,0.18); border: 4px dashed #7c4dff;
+      align-items: center; justify-content: center; font-size: 22px; font-weight: 600;
+      color: #4527a0; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    .drop-overlay.active { display: flex; }
+  </style>
+</head>
+<body>
+  <script src="libs/jquery/jquery-3.1.1.min.js"></script>
+  <script src="libs/spectrum/spectrum.js"></script>
+  <script src="libs/jquery-ui/jquery-ui.min.js"></script>
+  <script src="libs/other/BinaryHeap.js"></script>
+  <script src="libs/tween/tween.min.js"></script>
+  <script src="libs/d3/d3.js"></script>
+  <script src="libs/proj4/proj4.js"></script>
+  <script src="libs/openlayers3/ol.js"></script>
+  <script src="libs/i18next/i18next.js"></script>
+  <script src="libs/jstree/jstree.js"></script>
+  <script src="libs/copc/index.js"></script>
+  <script src="build/potree/potree.js"></script>
+  <script src="libs/plasio/js/laslaz.js"></script>
+
+  <!-- Register Japanese CRS (JGD2011 Japan Plane Rectangular CS zones 1-19 = EPSG:6669-6687)
+       before Potree tries to look them up. Each zone: [epsg, lon_0, lat_0]. -->
+  <script>
+    (function(){
+      var zones = [[6669,129.5,33],[6670,131,33],[6671,132.166667,36],[6672,133.5,33],
+                   [6673,134.333333,36],[6674,136,36],[6675,137.166667,36],[6676,138.5,36],
+                   [6677,139.833333,36],[6678,140.833333,40],[6679,140.25,44],[6680,142.25,44],
+                   [6681,144.25,44],[6682,142,26],[6683,127.5,26],[6684,124,26],[6685,131,26],
+                   [6686,136,20],[6687,154,26]];
+      zones.forEach(function(z){
+        proj4.defs('EPSG:'+z[0], '+proj=tmerc +lat_0='+z[2]+' +lon_0='+z[1]+' +k=0.9999 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs');
+      });
+      proj4.defs('EPSG:3857', '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs');
+    })();
+  </script>
+
+  <div class="potree_container" style="position: absolute; width: 100%; height: 100%; left: 0px; top: 0px;">
+    <div id="potree_render_area" style="background-image: url('build/potree/resources/images/background.jpg');"></div>
+    <div id="potree_sidebar_container"></div>
+  </div>
+
+  <div class="drop-overlay" id="dropOverlay">Drop a .copc.laz file to load</div>
+
+  <div class="load-panel" id="loadPanel">
+    <h3>Point Cloud Viewer (Potree)</h3>
+    <div class="hint">
+      Supports four formats:<br>
+      &nbsp;&nbsp;• <b>COPC</b> — single <code>.copc.laz</code> file<br>
+      &nbsp;&nbsp;• <b>Potree 2.0</b> — URL ending in <code>metadata.json</code><br>
+      &nbsp;&nbsp;• <b>Potree 1.x</b> — URL ending in <code>cloud.js</code><br>
+      &nbsp;&nbsp;• <b>EPT</b> — URL ending in <code>ept.json</code><br>
+      Drag a <code>.copc.laz</code> file onto the page to load it locally. Potree streams points on-demand.<br>
+      <span style="color:#666">Navigation: scroll zooms toward cursor · double-click to focus · WASD + Shift to fly fast</span>
+    </div>
+    <div class="preset-row" id="presetRow"></div>
+    <input type="text" id="copcUrl" placeholder="...data.copc.laz  |  .../metadata.json  |  .../ept.json">
+    <div style="display:flex;gap:6px">
+      <button id="loadBtn" onclick="loadCopc()">Load Point Cloud</button>
+      <button onclick="document.getElementById('loadPanel').style.display='none'" style="background:#eee;color:#555">Hide Panel</button>
+    </div>
+    <div class="status" id="loadStatus"></div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "./libs/three.js/build/three.module.js";
+
+    window.viewer = new Potree.Viewer(document.getElementById("potree_render_area"));
+    viewer.setEDLEnabled(true);
+    viewer.setFOV(60);
+    viewer.setPointBudget(2_000_000);
+    viewer.loadSettingsFromURL();
+    viewer.setDescription("Point Cloud Viewer");
+
+    viewer.loadGUI(() => {
+      viewer.setLanguage('en');
+      $("#menu_appearance").next().show();
+    });
+
+    // Sample preset chips. Only verified-200 URLs ship as buttons.
+    const PRESETS = [
+      { label: 'COPC · Autzen',   url: 'https://s3.amazonaws.com/data.entwine.io/autzen-classified.copc.laz' },
+      { label: 'EPT · Red Rocks', url: 'https://na-c.entwine.io/red-rocks/ept.json' },
+    ];
+    const presetRow = document.getElementById('presetRow');
+    PRESETS.forEach(p => {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.type = 'button';
+      b.textContent = p.label;
+      b.onclick = () => {
+        document.getElementById('copcUrl').value = p.url;
+        loadCopc();
+      };
+      presetRow.appendChild(b);
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    const urlParam = params.get('url');
+    if (urlParam) {
+      document.getElementById('copcUrl').value = urlParam;
+      setTimeout(() => loadCopc(), 500);
+    }
+
+    // Detect point cloud format from URL.
+    //   - COPC:      URL contains '.copc.laz'
+    //   - Potree 2.0: URL ends with 'metadata.json'
+    //   - Potree 1.x: URL ends with 'cloud.js'
+    //   - EPT:       URL ends with 'ept.json'
+    function detectFormat(url) {
+      const stripped = url.split('?')[0].split('#')[0];
+      if (stripped.endsWith('ept.json')) return 'ept';
+      if (stripped.endsWith('metadata.json')) return 'potree2';
+      if (stripped.endsWith('cloud.js')) return 'potree1';
+      if (stripped.includes('.copc.laz')) return 'copc';
+      return 'unknown';
+    }
+
+    const FORMAT_LABEL = { copc: 'COPC', potree2: 'Potree 2.0', potree1: 'Potree 1.x', ept: 'EPT' };
+
+    function setStatus(text, isError) {
+      const el = document.getElementById('loadStatus');
+      el.textContent = text;
+      el.classList.toggle('error', !!isError);
+    }
+
+    // HEAD-probe a URL to extract a specific failure reason (404 / CORS / 5xx / TypeError).
+    async function describeHttpFailure(url) {
+      if (url.startsWith('blob:')) return 'blob URL — local file. Possible: COPC parse failed or browser does not support Range requests on blob URLs.';
+      try {
+        const res = await fetch(url, { method: 'HEAD' });
+        if (res.ok) return 'URL responded ' + res.status + ' but Potree could not parse the cloud.';
+        return 'HTTP ' + res.status + ' ' + res.statusText;
+      } catch (err) {
+        if (err && err.name === 'TypeError') return 'TypeError: Failed to fetch — likely CORS (server must allow this origin) or network error.';
+        return (err && err.message) || String(err);
+      }
+    }
+
+    // Load function: wraps Potree.loadPointCloud with sample-aware sniffing,
+    // a one-shot global error catcher, and richer failure messages.
+    window.loadCopc = async function() {
+      let url = document.getElementById('copcUrl').value.trim();
+      if (!url) { setStatus('Enter a URL', true); return; }
+
+      const btn = document.getElementById('loadBtn');
+      btn.disabled = true;
+
+      let potreeUrl = url;
+      let format = detectFormat(url);
+
+      // Bare URL without a known suffix — assume COPC convention used by Re:Earth Serve's /files/:id endpoints.
+      if (format === 'unknown') {
+        potreeUrl = url + (url.includes('?') ? '&' : '/') + 'data.copc.laz';
+        format = 'copc';
+        setStatus('Ambiguous URL — trying as COPC...');
+      } else {
+        setStatus('Loading ' + FORMAT_LABEL[format] + '...');
+      }
+
+      // One-shot async error trap so worker / promise rejections surface in the panel.
+      let trappedError = null;
+      const onError = (e) => { trappedError = e.error || e.reason || e.message || e; };
+      window.addEventListener('error', onError, { once: true });
+      window.addEventListener('unhandledrejection', onError, { once: true });
+
+      Potree.loadPointCloud(potreeUrl, "point-cloud-data", async function(e) {
+        window.removeEventListener('error', onError);
+        window.removeEventListener('unhandledrejection', onError);
+
+        if (!e || !e.pointcloud) {
+          btn.disabled = false;
+          const detail = trappedError ? (trappedError.message || String(trappedError)) : await describeHttpFailure(potreeUrl);
+          setStatus('Load failed — ' + detail + ' Detected format: ' + FORMAT_LABEL[format] + '.', true);
+          return;
+        }
+
+        viewer.scene.addPointCloud(e.pointcloud);
+
+        let material = e.pointcloud.material;
+        material.size = 1;
+        material.pointSizeType = Potree.PointSizeType.ADAPTIVE;
+        const hasRgb = e.pointcloud.pcoGeometry?.pointAttributes?.attributes?.some(
+          a => a.name === 'rgba' || a.name === 'rgb' || a.name === 'color'
+        );
+        material.activeAttributeName = hasRgb ? "rgba" : "elevation";
+
+        viewer.fitToScreen(0.5);
+
+        // Earth Controls: scroll zooms toward cursor (Google-Earth style), double-click focuses.
+        if (viewer.earthControls) viewer.setControls(viewer.earthControls);
+        try { viewer.setMoveSpeed(viewer.scene.view.radius / 5); } catch (err) {}
+
+        btn.disabled = false;
+        const pointCount = e.pointcloud.pcoGeometry?.pointCount;
+        setStatus('Loaded ' + FORMAT_LABEL[format] +
+          (pointCount ? ' — ' + pointCount.toLocaleString() + ' points' : '') +
+          '. Scroll toward cursor · Double-click to focus · WASD + Shift to fly.');
+      });
+    };
+
+    // Local file drag & drop — COPC only.
+    // Potree dispatches to the COPC loader when the URL string contains '.copc.laz'
+    // (potree.js: `path.includes('.copc.laz')`). Blob URLs lack the original filename,
+    // so we append a fragment that survives includes() but is not sent to any server.
+    const dropOverlay = document.getElementById('dropOverlay');
+    let dragDepth = 0;
+    document.addEventListener('dragenter', (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      dragDepth++;
+      dropOverlay.classList.add('active');
+    });
+    document.addEventListener('dragover', (e) => { e.preventDefault(); });
+    document.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropOverlay.classList.remove('active');
+    });
+    document.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dropOverlay.classList.remove('active');
+      const files = Array.from(e.dataTransfer?.files || []);
+      const copc = files.find(f => f.name.toLowerCase().endsWith('.copc.laz'));
+      if (!copc) {
+        setStatus('Drop a .copc.laz file — Potree2 / EPT directories are not supported here, paste their URL instead.', true);
+        return;
+      }
+      const blobUrl = URL.createObjectURL(copc) + '#' + copc.name;
+      document.getElementById('copcUrl').value = blobUrl;
+      setStatus('Loading local file: ' + copc.name + ' (' + (copc.size / (1024*1024)).toFixed(1) + ' MB)...');
+      loadCopc();
+    });
+  </script>
+</body>
+</html>
